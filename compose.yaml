@@ -1,0 +1,15 @@
+# Example deployment. Point NPM at host port 8080 (public hook host) and 8081 (internal admin host).
+services:
+  gh-webhook-proxy:
+    image: ghcr.io/bjoernwuest/gh-webhook-proxy:latest
+    restart: unless-stopped
+    ports:
+      - "8080:80"   # public: POST /hook/{id}, GET /healthz
+      - "8081:81"   # admin UI, keep internal
+    environment:
+      DATABASE_URL: postgres://gh_webhook_proxy:change-me@db.example.lan:5432/gh_webhook_proxy
+      ADMIN_TOKEN: change-me
+      PUBLIC_BASE_URL: https://hooks.example.com
+      # EVENT_TTL: 1h
+      # SESSION_TTL: 12h
+      # MAX_BODY: 25MB

@@ -68,7 +68,7 @@ fn addr(name: &str, default: &str) -> SocketAddr {
 /// `--healthcheck`: GET /healthz on the public listener; exit 0 if it answers 200.
 fn healthcheck() -> ! {
     use std::io::{Read, Write};
-    let mut a = addr("PUBLIC_ADDR", "0.0.0.0:8080");
+    let mut a = addr("PUBLIC_ADDR", "0.0.0.0:80");
     if a.ip().is_unspecified() {
         a.set_ip([127, 0, 0, 1].into());
     }
@@ -101,21 +101,17 @@ async fn main() {
         fail("ADMIN_TOKEN must not be empty");
     }
     let event_ttl = duration("EVENT_TTL", "1h");
-    let public_addr = addr("PUBLIC_ADDR", "0.0.0.0:8080");
-    let admin_addr = addr("ADMIN_ADDR", "0.0.0.0:8081");
+    let public_addr = addr("PUBLIC_ADDR", "0.0.0.0:80");
+    let admin_addr = addr("ADMIN_ADDR", "0.0.0.0:81");
 
     let opts = PgConnectOptions::from_str(&var("DATABASE_URL"))
         .unwrap_or_else(|e| fail(&format!("DATABASE_URL: {e}")))
-        .options([("search_path", "ghwp")]);
+        .options([("search_path", "public")]);
     let db = PgPoolOptions::new()
         .max_connections(10)
         .connect_with(opts)
         .await
         .unwrap_or_else(|e| fail(&format!("database: {e}")));
-    sqlx::query("CREATE SCHEMA IF NOT EXISTS ghwp")
-        .execute(&db)
-        .await
-        .unwrap_or_else(|e| fail(&format!("create schema: {e}")));
     sqlx::migrate!()
         .run(&db)
         .await

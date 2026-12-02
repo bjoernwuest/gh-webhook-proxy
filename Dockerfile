@@ -9,6 +9,6 @@ RUN cargo build --release --locked
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /src/target/release/gh-webhook-proxy /gh-webhook-proxy
-EXPOSE 8080 8081
+EXPOSE 80 81
 HEALTHCHECK --interval=30s --timeout=5s CMD ["/gh-webhook-proxy", "--healthcheck"]
 ENTRYPOINT ["/gh-webhook-proxy"]

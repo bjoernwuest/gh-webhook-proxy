@@ -3,17 +3,19 @@
 Receives GitHub webhooks, verifies the per-repository HMAC signature and stores each event in PostgreSQL.
 Consumers read events straight from the database. Events expire automatically.
 
-- **Public listener** (`:8080`): `POST /hook/{identifier}` for GitHub, `GET /healthz`.
-- **Admin listener** (`:8081`): web page to create and terminate repository endpoints. Keep it internal (e.g. an NPM access list).
+- **Public listener** (`:80`): `POST /hook/{identifier}` for GitHub, `GET /healthz`.
+- **Admin listener** (`:81`): web page to create and terminate repository endpoints. Keep it internal (e.g. an NPM access list).
 
 ## Run
+
+See [`compose.yaml`](compose.yaml) for an example, or:
 
 ```sh
 docker run -d --restart unless-stopped \
   -e DATABASE_URL=postgres://user:pass@db:5432/dbname \
   -e ADMIN_TOKEN=change-me \
   -e PUBLIC_BASE_URL=https://hooks.example.com \
-  -p 8080:8080 -p 8081:8081 \
+  -p 8080:80 -p 8081:81 \
   ghcr.io/bjoernwuest/gh-webhook-proxy:latest
 ```
 
@@ -22,8 +24,8 @@ docker run -d --restart unless-stopped \
 | `DATABASE_URL` | required | PostgreSQL 18+ connection URL |
 | `ADMIN_TOKEN` | required | Admin page password; rotating it logs out all sessions |
 | `PUBLIC_BASE_URL` | required | Public URL of the hook listener, used to show webhook URLs |
-| `PUBLIC_ADDR` | `0.0.0.0:8080` | Hook listener address |
-| `ADMIN_ADDR` | `0.0.0.0:8081` | Admin listener address |
+| `PUBLIC_ADDR` | `0.0.0.0:80` | Hook listener address |
+| `ADMIN_ADDR` | `0.0.0.0:81` | Admin listener address |
 | `EVENT_TTL` | `1h` | Events older than this are deleted, consumed or not (checked every minute) |
 | `SESSION_TTL` | `12h` | Admin session lifetime |
 | `MAX_BODY` | `25MB` | Max webhook payload size |
@@ -40,10 +42,10 @@ The container has a `HEALTHCHECK` (`/gh-webhook-proxy --healthcheck`).
 
 ## Database
 
-On start the proxy creates schema `ghwp` and runs its migrations, so its DB user needs `CREATE` on the database.
+On start the proxy runs its migrations in schema `public`, so its DB user needs `CREATE` on `public`.
 
 ```sql
-ghwp.events (
+events (
   identifier  uuid PRIMARY KEY DEFAULT uuidv7(),
   repo        text NOT NULL,          -- owner/name as entered on the admin page
   event       text NOT NULL,          -- X-GitHub-Event (push, pull_request, ping, ...)
@@ -54,19 +56,19 @@ ghwp.events (
 )
 ```
 
-Grant consumers access to events only. `ghwp.endpoints` holds the secrets in plaintext.
+Grant consumers access to events only. `endpoints` holds the secrets in plaintext.
 
 ```sql
-GRANT USAGE ON SCHEMA ghwp TO consumer;
-GRANT SELECT, UPDATE (consumed_at) ON ghwp.events TO consumer;
+GRANT USAGE ON SCHEMA public TO consumer;
+GRANT SELECT, UPDATE (consumed_at) ON events TO consumer;
 ```
 
 Consume safely with several workers:
 
 ```sql
-UPDATE ghwp.events SET consumed_at = now()
+UPDATE events SET consumed_at = now()
 WHERE identifier IN (
-  SELECT identifier FROM ghwp.events
+  SELECT identifier FROM events
   WHERE consumed_at IS NULL AND repo = 'owner/name'
   ORDER BY received_at
   LIMIT 50

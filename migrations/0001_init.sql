@@ -1,4 +1,4 @@
--- search_path is set to ghwp by the app, so unqualified names land there.
+-- Tables live in schema public (the app pins search_path to public).
 CREATE TABLE endpoints (
   identifier UUID        PRIMARY KEY DEFAULT uuidv7(),
   repo       TEXT        NOT NULL,
