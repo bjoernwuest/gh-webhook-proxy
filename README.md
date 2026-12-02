@@ -29,6 +29,9 @@ docker run -d --restart unless-stopped \
 | `EVENT_TTL` | `1h` | Events older than this are deleted, consumed or not (checked every minute) |
 | `SESSION_TTL` | `12h` | Admin session lifetime |
 | `MAX_BODY` | `25MB` | Max webhook payload size |
+| `RATE_LIMIT_EVENTS` | `1` | Per endpoint: at most this many event writes ... |
+| `RATE_LIMIT_WINDOW` | `1s` | ... within any window of this length (min `1ms`) |
+| `MAX_CACHED_EVENTS` | `30` | Per endpoint: events waiting to be written; further deliveries get 429 |
 
 The admin session cookie is `Secure`, so the admin page must be served over HTTPS (or `localhost`).
 The container has a `HEALTHCHECK` (`/gh-webhook-proxy --healthcheck`).
@@ -79,17 +82,29 @@ RETURNING event, payload;
 
 Unconsumed events are still deleted after `EVENT_TTL`. Size it for your longest consumer outage.
 
+## Rate limiting
+
+Each endpoint has an in-memory queue of up to `MAX_CACHED_EVENTS` events. A writer inserts them one at a time,
+at most `RATE_LIMIT_EVENTS` within any `RATE_LIMIT_WINDOW`
+(e.g. `20` per `10s` writes a burst of 20 immediately, then waits for the window to slide). GitHub gets `202` as soon as an event is queued.
+
+- Queue full: `429`. GitHub does not retry automatically, so redeliver from the webhook's "Recent Deliveries".
+- Database error while writing: the event is retried until written, not dropped.
+- `SIGTERM` (`docker stop`): the proxy stops accepting deliveries and writes all queued events without delay before exiting.
+  Only a hard kill or crash loses queued events.
+
 ## Responses to GitHub
 
 | Case | Status |
 |---|---|
-| Stored, or duplicate delivery | 204 |
+| Queued for writing (duplicates are ignored when written) | 202 |
 | Malformed headers or body | 400 |
 | Bad or missing `X-Hub-Signature-256` | 401 |
 | Unknown or terminated endpoint | 404 |
 | Body over `MAX_BODY` | 413 |
 | Not `application/json` | 415 |
-| Database unavailable | 503 (redeliver from GitHub) |
+| Endpoint's queue full (`MAX_CACHED_EVENTS`) | 429 (redeliver from GitHub) |
+| Database unavailable (endpoint lookup), or shutting down | 503 (redeliver from GitHub) |
 
 ## Develop
 

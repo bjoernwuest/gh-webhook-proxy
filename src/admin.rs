@@ -310,11 +310,13 @@ async fn terminate(St(state): St<State>, headers: HeaderMap, Path(id): Path<Uuid
     if !authed(&state, &headers) {
         return Redirect::to("/login").into_response();
     }
-    match sqlx::query("DELETE FROM endpoints WHERE identifier = $1 RETURNING repo")
+    let r = sqlx::query("DELETE FROM endpoints WHERE identifier = $1 RETURNING repo")
         .bind(id)
         .fetch_optional(&state.db)
-        .await
-    {
+        .await;
+    // Dropping the queue closes it; its writer still writes what is already queued, then exits.
+    state.queues.lock().unwrap().remove(&id);
+    match r {
         Ok(Some(row)) => {
             use sqlx::Row;
             println!("endpoint terminated for {}", row.get::<String, _>(0));

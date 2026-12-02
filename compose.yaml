@@ -13,3 +13,6 @@ services:
       # EVENT_TTL: 1h
       # SESSION_TTL: 12h
       # MAX_BODY: 25MB
+      # RATE_LIMIT_EVENTS: 1
+      # RATE_LIMIT_WINDOW: 1s
+      # MAX_CACHED_EVENTS: 30

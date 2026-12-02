@@ -1,23 +1,39 @@
 mod admin;
 mod hook;
 
-use std::{env, net::SocketAddr, str::FromStr, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    env,
+    net::SocketAddr,
+    str::FromStr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
+use tokio::sync::watch;
+use uuid::Uuid;
 
 pub struct Config {
     pub admin_token: String,
     pub public_base_url: String,
     pub session_ttl: Duration,
     pub max_body: usize,
+    pub rate_events: usize,
+    pub rate_window: Duration,
+    pub max_cached_events: usize,
 }
 
 pub struct AppState {
     pub db: PgPool,
     pub cfg: Config,
+    /// One write queue per endpoint identifier, created on first delivery.
+    pub queues: Mutex<HashMap<Uuid, hook::Queue>>,
+    /// Flips to true on SIGTERM/SIGINT: servers stop, writers flush without delay.
+    pub shutdown: watch::Sender<bool>,
 }
 
 pub type State = Arc<AppState>;
@@ -33,6 +49,14 @@ fn var_or(name: &str, default: &str) -> String {
 fn fail(msg: &str) -> ! {
     eprintln!("error: {msg}");
     std::process::exit(1)
+}
+
+fn positive(name: &str, default: &str) -> usize {
+    var_or(name, default)
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .unwrap_or_else(|| fail(&format!("{name}: expected a positive integer")))
 }
 
 fn duration(name: &str, default: &str) -> Duration {
@@ -96,9 +120,15 @@ async fn main() {
         session_ttl: duration("SESSION_TTL", "12h"),
         max_body: parse_size(&var_or("MAX_BODY", "25MB"))
             .unwrap_or_else(|| fail("MAX_BODY: expected e.g. 25MB")),
+        rate_events: positive("RATE_LIMIT_EVENTS", "1"),
+        rate_window: duration("RATE_LIMIT_WINDOW", "1s"),
+        max_cached_events: positive("MAX_CACHED_EVENTS", "30"),
     };
     if cfg.admin_token.is_empty() {
         fail("ADMIN_TOKEN must not be empty");
+    }
+    if cfg.rate_window < Duration::from_millis(1) {
+        fail("RATE_LIMIT_WINDOW: minimum is 1ms");
     }
     let event_ttl = duration("EVENT_TTL", "1h");
     let public_addr = addr("PUBLIC_ADDR", "0.0.0.0:80");
@@ -137,7 +167,27 @@ async fn main() {
         }
     });
 
-    let state = Arc::new(AppState { db, cfg });
+    let state = Arc::new(AppState {
+        db,
+        cfg,
+        queues: Mutex::default(),
+        shutdown: watch::channel(false).0,
+    });
+    let signal_state = state.clone();
+    tokio::spawn(async move {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("install SIGTERM handler");
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        println!("shutting down, flushing queued events");
+        signal_state.shutdown.send_replace(true);
+    });
+    let stopped = |mut rx: watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|v| *v).await;
+    };
+
     let public = tokio::net::TcpListener::bind(public_addr)
         .await
         .unwrap_or_else(|e| fail(&format!("bind {public_addr}: {e}")));
@@ -147,12 +197,22 @@ async fn main() {
     println!("public listener on {public_addr}, admin listener on {admin_addr}");
 
     let r = tokio::try_join!(
-        axum::serve(public, hook::router(state.clone())).into_future(),
-        axum::serve(admin, admin::router(state)).into_future(),
+        axum::serve(public, hook::router(state.clone()))
+            .with_graceful_shutdown(stopped(state.shutdown.subscribe()))
+            .into_future(),
+        axum::serve(admin, admin::router(state.clone()))
+            .with_graceful_shutdown(stopped(state.shutdown.subscribe()))
+            .into_future(),
     );
     if let Err(e) = r {
         fail(&format!("server: {e}"));
     }
+    // Events were acknowledged to GitHub with 202; write them all before exiting.
+    let queues = std::mem::take(&mut *state.queues.lock().unwrap());
+    for q in queues.into_values() {
+        q.close().await;
+    }
+    println!("flushed, bye");
 }
 
 #[cfg(test)]
